@@ -1,0 +1,420 @@
+substitutions:
+  device_name: weather-station
+  friendly_name: Meteorologická stanice
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret weather_station_api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret weather_station_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+  reboot_timeout: 15min
+  ap:
+    ssid: "${friendly_name} Setup"
+    password: !secret weather_station_fallback_password
+
+captive_portal:
+
+time:
+  - platform: homeassistant
+    id: homeassistant_time
+
+i2c:
+  - id: bmp_bus
+    sda: GPIO21
+    scl: GPIO22
+    scan: true
+  - id: sht_bus
+    sda: GPIO32
+    scl: GPIO27
+    scan: true
+
+globals:
+  - id: wind_pulses_minute
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: rain_pulses_minute
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: last_rain_tip_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: direction_n
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: direction_ne
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: direction_e
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: direction_se
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: direction_s
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: direction_sw
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: direction_w
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: direction_nw
+    type: uint32_t
+    restore_value: false
+    initial_value: "0"
+  - id: wind_direction_current_index
+    type: int
+    restore_value: false
+    initial_value: "0"
+
+binary_sensor:
+  - platform: gpio
+    name: Kontakt anemometru
+    internal: true
+    pin:
+      number: GPIO13
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on: 5ms
+      - delayed_off: 5ms
+    on_press:
+      then:
+        - lambda: id(wind_pulses_minute)++;
+
+  - platform: gpio
+    name: Kontakt srážkoměru
+    internal: true
+    pin:
+      number: GPIO14
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on: 15ms
+      - delayed_off: 15ms
+    on_press:
+      then:
+        - lambda: |-
+            const uint32_t now = millis();
+            if (now - id(last_rain_tip_ms) >= 200) {
+              id(last_rain_tip_ms) = now;
+              id(rain_pulses_minute)++;
+            }
+
+sensor:
+  - platform: sht4x
+    i2c_id: sht_bus
+    address: 0x44
+    precision: High
+    temperature:
+      id: outside_temperature
+      name: Venkovní teplota
+      device_class: temperature
+      state_class: measurement
+      accuracy_decimals: 2
+      filters:
+        - sliding_window_moving_average:
+            window_size: 3
+            send_every: 1
+    humidity:
+      id: outside_humidity
+      name: Venkovní vlhkost
+      device_class: humidity
+      state_class: measurement
+      accuracy_decimals: 2
+      filters:
+        - sliding_window_moving_average:
+            window_size: 3
+            send_every: 1
+    update_interval: 5s
+
+  - platform: bmp280_i2c
+    i2c_id: bmp_bus
+    address: 0x77
+    temperature:
+      id: bmp_temperature
+      name: Teplota BMP280
+      device_class: temperature
+      state_class: measurement
+      accuracy_decimals: 2
+    pressure:
+      id: station_pressure
+      name: Tlak vzduchu
+      device_class: atmospheric_pressure
+      state_class: measurement
+      unit_of_measurement: hPa
+      accuracy_decimals: 2
+    update_interval: 5s
+
+  - platform: adc
+    id: wind_vane_raw
+    name: Surová hodnota větrné směrovky
+    entity_category: diagnostic
+    pin: GPIO35
+    raw: true
+    samples: 8
+    sampling_mode: avg
+    update_interval: 1s
+    on_value:
+      then:
+        - lambda: |-
+            if (!(x == x)) return;
+            const int calibration[] = {750, 2000, 3730, 3120, 2650, 1350, 150, 370};
+            int closest = 0;
+            int difference = abs(static_cast<int>(x) - calibration[0]);
+            for (int i = 1; i < 8; i++) {
+              const int candidate = abs(static_cast<int>(x) - calibration[i]);
+              if (candidate < difference) {
+                difference = candidate;
+                closest = i;
+              }
+            }
+            id(wind_direction_current_index) = closest;
+            switch (closest) {
+              case 0: id(direction_n)++; break;
+              case 1: id(direction_ne)++; break;
+              case 2: id(direction_e)++; break;
+              case 3: id(direction_se)++; break;
+              case 4: id(direction_s)++; break;
+              case 5: id(direction_sw)++; break;
+              case 6: id(direction_w)++; break;
+              case 7: id(direction_nw)++; break;
+            }
+
+  - platform: template
+    id: wind_speed
+    name: Rychlost větru
+    device_class: wind_speed
+    state_class: measurement
+    unit_of_measurement: m/s
+    accuracy_decimals: 2
+    force_update: true
+    update_interval: 60s
+    lambda: |-
+      const uint32_t pulses = id(wind_pulses_minute);
+      id(wind_pulses_minute) = 0;
+      return (static_cast<float>(pulses) / 60.0f) * 0.34f;
+
+  - platform: template
+    id: wind_direction
+    name: Směr větru ve stupních
+    device_class: wind_direction
+    state_class: measurement
+    unit_of_measurement: "°"
+    accuracy_decimals: 0
+    update_interval: 60s
+    lambda: |-
+      const uint32_t counts[] = {
+        id(direction_n), id(direction_ne), id(direction_e), id(direction_se),
+        id(direction_s), id(direction_sw), id(direction_w), id(direction_nw)
+      };
+      const int degrees[] = {0, 45, 90, 135, 180, 225, 270, 315};
+      int dominant = 0;
+      for (int i = 1; i < 8; i++) {
+        if (counts[i] > counts[dominant]) dominant = i;
+      }
+      id(direction_n) = 0;
+      id(direction_ne) = 0;
+      id(direction_e) = 0;
+      id(direction_se) = 0;
+      id(direction_s) = 0;
+      id(direction_sw) = 0;
+      id(direction_w) = 0;
+      id(direction_nw) = 0;
+      return degrees[dominant];
+
+  - platform: template
+    id: rain_last_minute
+    name: Srážky za poslední minutu
+    state_class: measurement
+    unit_of_measurement: mm
+    accuracy_decimals: 3
+    force_update: true
+    update_interval: 60s
+    lambda: |-
+      const uint32_t tips = id(rain_pulses_minute);
+      id(rain_pulses_minute) = 0;
+      return static_cast<float>(tips) * 0.2794f;
+
+  - platform: template
+    name: Pocitová teplota
+    device_class: temperature
+    state_class: measurement
+    unit_of_measurement: °C
+    accuracy_decimals: 2
+    update_interval: 5s
+    lambda: |-
+      const float t = id(outside_temperature).state;
+      const float rh = id(outside_humidity).state;
+      const float wind = id(wind_speed).state;
+      if (!(t == t) || !(rh == rh) || !(wind == wind)) return NAN;
+      const float humidity = fmaxf(0.0f, fminf(100.0f, rh));
+      const float a = t >= 0.0f ? 17.62f : 22.46f;
+      const float b = t >= 0.0f ? 243.12f : 272.62f;
+      const float vapor = (humidity / 100.0f) * 6.112f * expf((a * t) / (b + t));
+      return t + (0.33f * vapor) - (0.7f * wind) - 4.0f;
+
+  - platform: template
+    name: Rosný bod
+    device_class: temperature
+    state_class: measurement
+    unit_of_measurement: °C
+    accuracy_decimals: 2
+    update_interval: 5s
+    lambda: |-
+      const float t = id(outside_temperature).state;
+      const float rh = id(outside_humidity).state;
+      if (!(t == t) || !(rh == rh) || rh <= 0.0f) return NAN;
+      const float humidity = fminf(100.0f, rh);
+      const float log_value = logf((humidity / 100.0f) * expf((17.67f * t) / (243.5f + t)));
+      return (243.5f * log_value) / (17.67f - log_value);
+
+  - platform: template
+    id: saturation_vapor_pressure
+    name: Tlak nasycené vodní páry
+    device_class: atmospheric_pressure
+    state_class: measurement
+    unit_of_measurement: hPa
+    accuracy_decimals: 3
+    update_interval: 5s
+    lambda: |-
+      const float t = id(outside_temperature).state;
+      if (!(t == t)) return NAN;
+      const float a = t >= 0.0f ? 17.62f : 22.46f;
+      const float b = t >= 0.0f ? 243.12f : 272.62f;
+      return 6.112f * expf((a * t) / (b + t));
+
+  - platform: template
+    name: Parciální tlak vodní páry
+    device_class: atmospheric_pressure
+    state_class: measurement
+    unit_of_measurement: hPa
+    accuracy_decimals: 3
+    update_interval: 5s
+    lambda: |-
+      const float saturation = id(saturation_vapor_pressure).state;
+      const float rh = id(outside_humidity).state;
+      if (!(saturation == saturation) || !(rh == rh)) return NAN;
+      return saturation * (fmaxf(0.0f, fminf(100.0f, rh)) / 100.0f);
+
+  - platform: template
+    name: Tlak přepočtený na hladinu moře
+    device_class: atmospheric_pressure
+    state_class: measurement
+    unit_of_measurement: hPa
+    accuracy_decimals: 2
+    update_interval: 5s
+    lambda: |-
+      const float pressure = id(station_pressure).state;
+      const float temperature = id(outside_temperature).state;
+      if (!(pressure == pressure) || !(temperature == temperature)) return NAN;
+      const float temperature_kelvin = temperature + 273.15f;
+      return pressure * powf(1.0f + (0.0065f * 400.0f) / temperature_kelvin, 5.2558774324f);
+
+  - platform: template
+    name: Beaufortova stupnice
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      const float wind = id(wind_speed).state;
+      if (!(wind == wind)) return NAN;
+      const float kmh = wind * 3.6f;
+      if (kmh < 1.0f) return 0;
+      if (kmh < 6.0f) return 1;
+      if (kmh < 12.0f) return 2;
+      if (kmh < 20.0f) return 3;
+      if (kmh < 29.0f) return 4;
+      if (kmh < 39.0f) return 5;
+      if (kmh < 50.0f) return 6;
+      if (kmh < 62.0f) return 7;
+      if (kmh < 75.0f) return 8;
+      if (kmh < 89.0f) return 9;
+      if (kmh < 103.0f) return 10;
+      if (kmh < 118.0f) return 11;
+      return 12;
+
+text_sensor:
+  - platform: template
+    name: Oblačnost
+    update_interval: 60s
+    lambda: |-
+      const float pressure = id(station_pressure).state;
+      const float rh_value = id(outside_humidity).state;
+      const float temperature = id(outside_temperature).state;
+      const float wind = id(wind_speed).state;
+      const float rain = id(rain_last_minute).state;
+      if (!(pressure == pressure) || !(rh_value == rh_value) ||
+          !(temperature == temperature) || !(wind == wind) || !(rain == rain)) {
+        return std::string("Neznámá");
+      }
+      const float rh = fmaxf(0.0f, fminf(100.0f, rh_value));
+      if (rh <= 0.0f) return std::string("Neznámá");
+      const float log_value = logf((rh / 100.0f) * expf((17.67f * temperature) / (243.5f + temperature)));
+      const float dew_point = (243.5f * log_value) / (17.67f - log_value);
+      const float depression = temperature - dew_point;
+      if (depression <= 0.5f && rh >= 97.0f && wind <= 3.0f && rain == 0.0f) {
+        return std::string("Mlha");
+      }
+      if (depression <= 1.0f && rh >= 95.0f && wind <= 2.0f && rain == 0.0f) {
+        return std::string("Mlha");
+      }
+      if (depression <= 2.0f && rh >= 90.0f) return std::string("Zataženo");
+      if (pressure >= 1022.0f && rh <= 45.0f && depression >= 6.0f) {
+        return std::string("Jasno");
+      }
+      const float pressure_score = fmaxf(0.0f, fminf(1.0f, (1025.0f - pressure) / 30.0f));
+      const float humidity_score = fmaxf(0.0f, fminf(1.0f, (rh - 40.0f) / 60.0f));
+      const float depression_score = fmaxf(0.0f, fminf(1.0f, (10.0f - depression) / 10.0f));
+      const float vapor_a = temperature >= 0.0f ? 17.62f : 22.46f;
+      const float vapor_b = temperature >= 0.0f ? 243.12f : 272.62f;
+      const float vapor = (rh / 100.0f) * 6.112f * expf((vapor_a * temperature) / (vapor_b + temperature));
+      const float vapor_score = fmaxf(0.0f, fminf(1.0f, (vapor - 5.0f) / 20.0f));
+      const float cloudiness = 0.45f * depression_score + 0.30f * humidity_score +
+                               0.20f * pressure_score + 0.05f * vapor_score;
+      if (cloudiness < 0.25f) return std::string("Jasno");
+      if (cloudiness < 0.50f) return std::string("Polojasno");
+      if (cloudiness < 0.75f) return std::string("Oblačno");
+      return std::string("Zataženo");
+
+  - platform: template
+    name: Směr větru podle světových stran
+    update_interval: 1s
+    lambda: |-
+      const char *directions[] = {"S", "SV", "V", "JV", "J", "JZ", "Z", "SZ"};
+      return std::string(directions[id(wind_direction_current_index)]);
+ 

@@ -26,8 +26,8 @@
     - Wind Speed Sensor - For detecting wind speed (**WH-SP-WS01**) 
     - Wind Direction Sensor - For detecting wind direction (**WH-SP-WD**)
     - Pressure Sensor - For atmospheric pressure measurement (**BMP280**).
-    - Temperature Sensor - To measure ambient temperature and humidity (**DHT22**).
-    - Light Sensor - To estimate cloudiness (**GL5528**).
+    - Temperature and humidity sensor (**SHT40**).
+    - Light sensor (**GL5528**, not used by the current ESPHome configuration).
   
 ## Software Components
 - **Data Collection Script**: Running on ESP32, it collects data from the sensors and sends it to the server.
@@ -36,6 +36,10 @@
 
 ## Usage
 - I will use this device at my home. It will be placed on my garden. The data will be sent to a server and displayed on a web interface.
+
+## Home Assistant / ESPHome
+
+The current ESPHome configuration for the existing ESP32 weather station is in [Hardware/weather_station.yaml](Hardware/weather_station.yaml). It publishes the weather sensors and derived values to Home Assistant. See [Hardware/README.md](Hardware/README.md) for wiring assumptions, setup, and the Home Assistant automation needed to keep posting readings to the existing public website API.
 
 <p align="center">
   <img src="https://img.shields.io/badge/javascript-%23323330.svg?style=for-the-badge&logo=javascript&logoColor=%23F7DF1E" alt="JavaScript" />
